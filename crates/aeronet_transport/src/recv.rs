@@ -309,6 +309,15 @@ pub fn recv_on(
         frag_index += 1;
     }
 
+    // A packet is "ack-eliciting" if it carries any fragment bytes after the
+    // header. Header-only packets (pure acks / keepalives) are not, so they do
+    // not obligate us to send an acknowledgement back - this is what breaks the
+    // ack-of-ack ping-pong when idle sends are suppressed via
+    // `TransportConfig::heartbeat_interval`.
+    if packet.has_remaining() {
+        transport.owe_ack = true;
+    }
+
     // only acknowledge this packet once we're sure that we've received all the
     // fragments this packet contains (and there are no more fallible paths in
     // this function), otherwise we've violated our reliability guarantee :(

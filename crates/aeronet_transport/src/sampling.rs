@@ -427,7 +427,7 @@ mod tests {
             ..TransportConfig::default()
         };
         // Even a header-only packet participates in packet-loss estimation.
-        assert_eq!(crate::send::flush_on(&mut transport, now, 1024).count(), 1);
+        assert_eq!(crate::send::flush_on(&mut transport, now, 1024, None).count(), 1);
         assert_eq!(super::compute_loss(&transport, &config, now), 1.0);
         let mut acks = Acknowledge::default();
         acks.ack(PacketSeq::new(0));
