@@ -1,5 +1,10 @@
 [package]
-name = "aeronet_replicon"
+# gammafront: this crate built on Replicon 0.44 next to upstream aeronet_replicon
+# (Replicon 0.41), sharing one transport. Its own name keeps the two apart; the
+# lib name stays `aeronet_replicon`. Its transport crates are version
+# dependencies, so the app's patches resolve them to the transport it already
+# has instead of this commit's copies.
+name = "gammafront-aeronet-replicon"
 version = "0.21.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,18 +14,21 @@ license.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[lib]
+name = "aeronet_replicon"
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg=docsrs_aeronet"]
 
 [dependencies]
-aeronet_io = { workspace = true }
-aeronet_transport = { workspace = true }
+aeronet_io = { version = "0.21.0", default-features = false }
+aeronet_transport = { version = "0.21.0", default-features = false }
 bevy_app = { workspace = true }
 bevy_ecs = { workspace = true }
 bevy_platform = { workspace = true, features = ["alloc"] }
 bevy_reflect = { workspace = true }
-bevy_replicon = { workspace = true }
+bevy_replicon = { version = "0.44.3", default-features = false }
 bevy_state = { workspace = true }
 document-features = { workspace = true, optional = true }
 log = { workspace = true }
