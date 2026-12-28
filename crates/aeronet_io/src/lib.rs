@@ -149,6 +149,12 @@ pub struct Session {
     /// IO layer.
     #[reflect(ignore)]
     pub send: Vec<Bytes>,
+    /// How many packets the IO layer has drained from [`Session::send`] but
+    /// not started sending yet, because the peer reads slower than we send.
+    ///
+    /// Only the IO layer should mutate this field. IO layers which do not queue
+    /// packets leave this at 0.
+    pub send_queue_len: usize,
 }
 
 impl Session {
@@ -174,6 +180,7 @@ impl Session {
             stats: PacketStats::default(),
             recv: Vec::new(),
             send: Vec::new(),
+            send_queue_len: 0,
         }
     }
 

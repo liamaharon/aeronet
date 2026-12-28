@@ -162,8 +162,9 @@ pub mod native {
         aeronet_io::{connection::DisconnectReason, packet::RecvPacket},
         bevy_platform::time::Instant,
         bytes::Bytes,
+        core::pin::pin,
         futures::{
-            SinkExt, StreamExt,
+            FutureExt, SinkExt, StreamExt,
             channel::{mpsc, oneshot},
             never::Never,
         },
@@ -226,7 +227,15 @@ pub mod native {
                     }
                     packet = rx_packet_f2b.next() => {
                         let packet = packet.ok_or(SessionError::FrontendClosed)?;
-                        Self::send(&mut stream, packet).await?;
+                        futures::select_biased! {
+                            result = pin!(Self::send(&mut stream, packet).fuse()) => result?,
+                            // the peer is not reading, so it would not read a
+                            // close frame either
+                            reason = rx_user_dc => {
+                                let reason = reason.map_err(|_| SessionError::FrontendClosed)?;
+                                return Err(DisconnectReason::by_user(reason));
+                            }
+                        }
                     }
                     reason = rx_user_dc => {
                         let reason = reason.map_err(|_| SessionError::FrontendClosed)?;
@@ -291,6 +300,37 @@ pub mod native {
                 .await
                 .map_err(SessionError::Connection)?;
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use {super::*, core::time::Duration, tokio_tungstenite::tungstenite::protocol::Role};
+
+        #[tokio::test]
+        async fn disconnect_interrupts_a_blocked_send() {
+            // the peer never reads, and one packet does not fit in this buffer
+            let (ours, _theirs) = tokio::io::duplex(1000);
+            let ours = WebSocketStream::from_raw_socket(ours, Role::Server, None).await;
+            let (frontend, backend) = split(ours);
+            let backend = tokio::spawn(backend.start());
+            for _ in 0..2 {
+                let packet = Bytes::from_static(&[0; 1000]);
+                frontend.tx_packet_f2b.unbounded_send(packet).unwrap();
+            }
+            let reason = tokio::time::timeout(Duration::from_secs(5), async {
+                while frontend.tx_packet_f2b.len() > 1 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                // once the task ends, everything it was holding is freed
+                frontend.tx_user_dc.send("gone".into()).unwrap();
+                backend.await
+            })
+            .await;
+            assert!(matches!(
+                reason.unwrap().unwrap().unwrap_err(),
+                DisconnectReason::ByUser(reason) if reason == "gone"
+            ));
         }
     }
 }

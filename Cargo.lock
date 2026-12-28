@@ -254,6 +254,7 @@ version = "0.22.0"
 dependencies = [
  "aeronet_io",
  "aeronet_tokio_runtime",
+ "aeronet_transport",
  "bevy",
  "bevy_app",
  "bevy_ecs",

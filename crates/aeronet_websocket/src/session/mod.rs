@@ -158,6 +158,8 @@ pub(crate) fn poll(mut sessions: Query<(Entity, &mut Session, &mut WebSocketIo)>
         if num_packets.0 > 0 {
             trace!(%num_packets, %num_bytes, "Received packets");
         }
+
+        session.send_queue_len = io.tx_packet_f2b.len();
     }
 }
 

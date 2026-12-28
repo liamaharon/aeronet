@@ -46,6 +46,7 @@ futures = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+aeronet_transport = { workspace = true }
 bevy = { workspace = true }
 bevy_egui = { workspace = true }
 cfg-if = { workspace = true }
@@ -57,6 +58,9 @@ rustls-native-certs = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-rustls = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "time"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = { workspace = true }

@@ -310,6 +310,13 @@ pub(crate) fn flush(mut sessions: Query<(&mut Session, &mut Transport, &Transpor
     sessions
         .par_iter_mut()
         .for_each(|(mut session, mut transport, config)| {
+            // Some of our last packets are still waiting for the socket.
+            // Anything we flushed now would wait behind them, and most of it
+            // would be resends of fragments which have not even left yet.
+            if session.send_queue_len > 0 {
+                return;
+            }
+
             let packet_mtu = session.mtu();
             let heartbeat_interval = config.heartbeat_interval;
             let packets = flush_on(&mut transport, now, packet_mtu, heartbeat_interval);
