@@ -208,6 +208,7 @@ name = "aeronet_websocket"
 version = "0.21.0"
 dependencies = [
  "aeronet_io",
+ "aeronet_transport",
  "bevy",
  "bevy_app",
  "bevy_ecs",

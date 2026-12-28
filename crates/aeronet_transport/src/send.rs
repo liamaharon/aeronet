@@ -298,6 +298,15 @@ pub(crate) fn flush(mut sessions: Query<(&mut Session, &mut Transport, &Transpor
     sessions
         .par_iter_mut()
         .for_each(|(mut session, mut transport, config)| {
+            // The IO layer is still sending our last packets. If we flushed
+            // now, the new packets would only wait behind those, and most
+            // would be resends of fragments which have not even left yet: a
+            // slow peer would be sent everything several times over, and the
+            // queue for a stalled peer would grow forever.
+            if session.send_queue_bytes > 0 {
+                return;
+            }
+
             let packet_mtu = session.mtu();
             let heartbeat_interval = config.heartbeat_interval;
             let packets = flush_on(&mut transport, now, packet_mtu, heartbeat_interval);

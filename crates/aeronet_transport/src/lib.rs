@@ -158,6 +158,9 @@ pub struct TransportConfig {
     /// Maximum amount of memory, in bytes, that this [`Transport`] may use for
     /// buffering messages until the [`Session`] is forcibly disconnected.
     ///
+    /// This includes [`Session::send_queue_bytes`], the packets which the IO
+    /// layer has taken from this transport but has not sent yet.
+    ///
     /// By default, this is 4 MiB. Consider tuning this number if you see
     /// connections fail with an out-of-memory error, or you see
     /// [`Transport::memory_used`] is too high (you can use the [`visualizer`]
@@ -437,10 +440,10 @@ pub struct MemoryLimitExceeded {
 
 fn check_memory_limit(
     mut commands: Commands,
-    sessions: Query<(Entity, &Transport, &TransportConfig)>,
+    sessions: Query<(Entity, &Session, &Transport, &TransportConfig)>,
 ) {
-    for (entity, transport, config) in &sessions {
-        let mem_used = transport.memory_used();
+    for (entity, session, transport, config) in &sessions {
+        let mem_used = transport.memory_used() + session.send_queue_bytes;
         let mem_max = config.max_memory_usage;
         if mem_used > mem_max {
             warn!("{entity} exceeded memory limit, disconnecting");

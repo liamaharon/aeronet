@@ -6,8 +6,10 @@ pub mod wasm {
             session::{SessionError, SessionFrontend},
         },
         aeronet_io::{connection::DisconnectReason, packet::RecvPacket},
+        alloc::sync::Arc,
         bevy_platform::time::Instant,
         bytes::Bytes,
+        core::sync::atomic::{AtomicUsize, Ordering},
         futures::{
             SinkExt, StreamExt,
             channel::{mpsc, oneshot},
@@ -33,6 +35,7 @@ pub mod wasm {
 
         let (tx_packet_b2f, rx_packet_b2f) = mpsc::unbounded::<RecvPacket>();
         let (tx_packet_f2b, rx_packet_f2b) = mpsc::unbounded::<Bytes>();
+        let send_queue_bytes = Arc::new(AtomicUsize::new(0));
         let (tx_user_dc, rx_user_dc) = oneshot::channel::<String>();
 
         let (mut tx_dc_reason, rx_dc_reason) = mpsc::channel::<DisconnectReason>(1);
@@ -40,10 +43,12 @@ pub mod wasm {
         let (_tx_dropped, rx_dropped) = oneshot::channel::<()>();
         let on_open = Closure::once({
             let socket = socket.clone();
+            let send_queue_bytes = send_queue_bytes.clone();
             let mut tx_dc_reason = tx_dc_reason.clone();
             || {
                 wasm_bindgen_futures::spawn_local(async move {
-                    let Err(err) = send_loop(socket, rx_packet_f2b, rx_dropped).await;
+                    let Err(err) =
+                        send_loop(socket, rx_packet_f2b, send_queue_bytes, rx_dropped).await;
                     _ = tx_dc_reason.send(err.into());
                 });
             }
@@ -103,6 +108,7 @@ pub mod wasm {
             SessionFrontend {
                 rx_packet_b2f,
                 tx_packet_f2b,
+                send_queue_bytes,
                 tx_user_dc,
             },
             SessionBackend {
@@ -116,6 +122,7 @@ pub mod wasm {
     async fn send_loop(
         socket: WebSocket,
         mut rx_packet_f2b: mpsc::UnboundedReceiver<Bytes>,
+        send_queue_bytes: Arc<AtomicUsize>,
         mut rx_dropped: oneshot::Receiver<()>,
     ) -> Result<Never, SessionError> {
         loop {
@@ -129,6 +136,7 @@ pub mod wasm {
                 .send_with_u8_array(&packet)
                 .map_err(JsError::from)
                 .map_err(SessionError::Send)?;
+            send_queue_bytes.fetch_sub(packet.len(), Ordering::Relaxed);
         }
     }
 
@@ -160,10 +168,16 @@ pub mod native {
     use {
         crate::session::{SessionError, SessionFrontend},
         aeronet_io::{connection::DisconnectReason, packet::RecvPacket},
+        alloc::sync::Arc,
         bevy_platform::time::Instant,
         bytes::Bytes,
+        core::{
+            pin::pin,
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Duration,
+        },
         futures::{
-            SinkExt, StreamExt,
+            FutureExt, SinkExt, StreamExt,
             channel::{mpsc, oneshot},
             never::Never,
         },
@@ -182,6 +196,7 @@ pub mod native {
         stream: WebSocketStream<S>,
         tx_packet_b2f: mpsc::UnboundedSender<RecvPacket>,
         rx_packet_f2b: mpsc::UnboundedReceiver<Bytes>,
+        send_queue_bytes: Arc<AtomicUsize>,
         rx_user_dc: oneshot::Receiver<String>,
     }
 
@@ -190,22 +205,29 @@ pub mod native {
     ) -> (SessionFrontend, SessionBackend<S>) {
         let (tx_packet_b2f, rx_packet_b2f) = mpsc::unbounded::<RecvPacket>();
         let (tx_packet_f2b, rx_packet_f2b) = mpsc::unbounded::<Bytes>();
+        let send_queue_bytes = Arc::new(AtomicUsize::new(0));
         let (tx_user_dc, rx_user_dc) = oneshot::channel::<String>();
 
         (
             SessionFrontend {
                 rx_packet_b2f,
                 tx_packet_f2b,
+                send_queue_bytes: send_queue_bytes.clone(),
                 tx_user_dc,
             },
             SessionBackend {
                 stream,
                 tx_packet_b2f,
                 rx_packet_f2b,
+                send_queue_bytes,
                 rx_user_dc,
             },
         )
     }
+
+    /// How long to wait for the peer to accept our close frame. A peer which
+    /// has stopped reading never does.
+    const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
     impl<S: Send + AsyncRead + AsyncWrite + Unpin> SessionBackend<S> {
         pub async fn start(self) -> Result<Never, DisconnectReason> {
@@ -213,10 +235,11 @@ pub mod native {
                 mut stream,
                 tx_packet_b2f,
                 mut rx_packet_f2b,
+                send_queue_bytes,
                 mut rx_user_dc,
             } = self;
 
-            loop {
+            let reason = loop {
                 futures::select! {
                     msg = stream.next() => {
                         let msg = msg
@@ -226,15 +249,29 @@ pub mod native {
                     }
                     packet = rx_packet_f2b.next() => {
                         let packet = packet.ok_or(SessionError::FrontendClosed)?;
-                        Self::send(&mut stream, packet).await?;
+                        let packet_len = packet.len();
+                        // this waits for as long as the peer does not read,
+                        // so we must still be able to disconnect during it
+                        futures::select! {
+                            result = pin!(Self::send(&mut stream, packet).fuse()) => result?,
+                            reason = rx_user_dc => break reason,
+                        }
+                        send_queue_bytes.fetch_sub(packet_len, Ordering::Relaxed);
                     }
-                    reason = rx_user_dc => {
-                        let reason = reason.map_err(|_| SessionError::FrontendClosed)?;
-                        Self::close(&mut stream, reason.clone()).await?;
-                        return Err(DisconnectReason::by_user(reason));
-                    }
+                    reason = rx_user_dc => break reason,
                 }
+            };
+            let reason = reason.map_err(|_| SessionError::FrontendClosed)?;
+
+            // free the packets which we will never send, before we wait for the
+            // peer again
+            drop(rx_packet_f2b);
+            if let Ok(result) =
+                tokio::time::timeout(CLOSE_TIMEOUT, Self::close(&mut stream, reason.clone())).await
+            {
+                result?;
             }
+            Err(DisconnectReason::by_user(reason))
         }
 
         fn recv(
@@ -283,6 +320,91 @@ pub mod native {
                 .await
                 .map_err(SessionError::Connection)?;
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use {super::*, core::time::Duration, tokio_tungstenite::tungstenite::protocol::Role};
+
+        const PACKET_LEN: usize = 1000;
+        const NUM_PACKETS: usize = 100;
+
+        /// Bytes which can report whether they have been freed.
+        struct Tracked(#[expect(dead_code, reason = "held for its drop")] Arc<()>);
+
+        impl AsRef<[u8]> for Tracked {
+            fn as_ref(&self) -> &[u8] {
+                &[0; PACKET_LEN]
+            }
+        }
+
+        async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+            tokio::time::timeout(CLOSE_TIMEOUT / 2, async {
+                while !condition() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+        }
+
+        fn queue_packets(frontend: &SessionFrontend, alive: &Arc<()>) {
+            for _ in 0..NUM_PACKETS {
+                let packet = Bytes::from_owner(Tracked(alive.clone()));
+                frontend
+                    .send_queue_bytes
+                    .fetch_add(packet.len(), Ordering::Relaxed);
+                frontend.tx_packet_f2b.unbounded_send(packet).unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn queue_empties_as_the_peer_reads() {
+            let (ours, theirs) = tokio::io::duplex(PACKET_LEN * 4);
+            let ours = WebSocketStream::from_raw_socket(ours, Role::Server, None).await;
+            let mut theirs = WebSocketStream::from_raw_socket(theirs, Role::Client, None).await;
+            let (frontend, backend) = split(ours);
+            tokio::spawn(backend.start());
+
+            queue_packets(&frontend, &Arc::new(()));
+            for _ in 0..NUM_PACKETS {
+                assert_eq!(PACKET_LEN, theirs.next().await.unwrap().unwrap().len());
+            }
+            wait_until("the queue is empty", || {
+                frontend.send_queue_bytes.load(Ordering::Relaxed) == 0
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn disconnect_frees_the_queue_of_a_blocked_send() {
+            // the peer never reads, so our sends block once this buffer fills
+            let (ours, theirs) = tokio::io::duplex(PACKET_LEN * 4);
+            let ours = WebSocketStream::from_raw_socket(ours, Role::Server, None).await;
+            let (frontend, backend) = split(ours);
+            let backend = tokio::spawn(backend.start());
+
+            let alive = Arc::new(());
+            queue_packets(&frontend, &alive);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let queued = frontend.send_queue_bytes.load(Ordering::Relaxed);
+            assert!(
+                (PACKET_LEN * 90..PACKET_LEN * 100).contains(&queued),
+                "{queued}"
+            );
+
+            // this is what dropping `WebSocketIo` does
+            frontend.tx_user_dc.send("gone".into()).unwrap();
+            wait_until("the packets are freed", || Arc::strong_count(&alive) == 1).await;
+
+            // and the task does not wait for the peer forever
+            let reason = tokio::time::timeout(CLOSE_TIMEOUT * 2, backend).await;
+            assert!(matches!(
+                reason.unwrap().unwrap().unwrap_err(),
+                DisconnectReason::ByUser(reason) if reason == "gone"
+            ));
+            drop(theirs);
         }
     }
 }
