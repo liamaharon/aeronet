@@ -9,15 +9,11 @@ use {
         connection::{DROP_DISCONNECT_REASON, Disconnect},
         packet::{IP_MTU, RecvPacket},
     },
-    alloc::sync::Arc,
     bevy_app::prelude::*,
     bevy_ecs::prelude::*,
     bevy_platform::time::Instant,
     bytes::Bytes,
-    core::{
-        num::Saturating,
-        sync::atomic::{AtomicUsize, Ordering},
-    },
+    core::num::Saturating,
     derive_more::{Display, Error},
     futures::channel::{mpsc, oneshot},
     std::io,
@@ -78,7 +74,6 @@ impl Plugin for WebSocketSessionPlugin {
 pub struct WebSocketIo {
     pub(crate) rx_packet_b2f: mpsc::UnboundedReceiver<RecvPacket>,
     pub(crate) tx_packet_f2b: mpsc::UnboundedSender<Bytes>,
-    pub(crate) send_queue_bytes: Arc<AtomicUsize>,
     pub(crate) tx_user_dc: Option<oneshot::Sender<String>>,
 }
 
@@ -143,9 +138,6 @@ impl Drop for WebSocketIo {
 pub(crate) struct SessionFrontend {
     pub rx_packet_b2f: mpsc::UnboundedReceiver<RecvPacket>,
     pub tx_packet_f2b: mpsc::UnboundedSender<Bytes>,
-    /// Bytes sent along `tx_packet_f2b` which the backend has not finished
-    /// sending yet. The frontend adds to this, and the backend subtracts.
-    pub send_queue_bytes: Arc<AtomicUsize>,
     pub tx_user_dc: oneshot::Sender<String>,
 }
 
@@ -181,7 +173,7 @@ pub(crate) fn poll(mut sessions: Query<(Entity, &mut Session, &mut WebSocketIo)>
             trace!(%num_packets, %num_bytes, "Received packets");
         }
 
-        session.send_queue_bytes = io.send_queue_bytes.load(Ordering::Relaxed);
+        session.send_queue_len = io.tx_packet_f2b.len();
     }
 }
 
@@ -201,8 +193,6 @@ fn flush(mut sessions: Query<(Entity, &mut Session, &WebSocketIo)>) {
             num_bytes += packet.len();
             session.stats.bytes_sent += packet.len();
 
-            io.send_queue_bytes
-                .fetch_add(packet.len(), Ordering::Relaxed);
             // handle connection errors in `poll`
             _ = io.tx_packet_f2b.unbounded_send(packet);
         }

@@ -51,12 +51,12 @@ cfg-if = { workspace = true }
 rcgen = { workspace = true, optional = true }
 rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-rustls = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "macros"] }
+tokio = { workspace = true, features = ["io-util", "macros", "time"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = { workspace = true }

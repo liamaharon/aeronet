@@ -281,7 +281,6 @@ fn poll_connecting(
             WebSocketIo {
                 rx_packet_b2f: next.frontend.rx_packet_b2f,
                 tx_packet_f2b: next.frontend.tx_packet_f2b,
-                send_queue_bytes: next.frontend.send_queue_bytes,
                 tx_user_dc: Some(next.frontend.tx_user_dc),
             },
             Connected { rx_dc_reason },
